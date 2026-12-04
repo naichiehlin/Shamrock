@@ -1950,8 +1950,9 @@ void shammodels::basegodunov::Solver<Tvec, TgridVec>::init_solver_graph() {
                 }
 
                 // save g^{n+1} (storage.phi_g of the last time level, on the patch cells) in the
-                // patch data: the g^n of the half time step prediction of the next step
-                if (solver_config.gravity_config.predictor) {
+                // patch data: the g^n of the half time step prediction of the next step, and the
+                // acceleration of the gravity CFL computed at the end of this step
+                if (solver_config.gravity_config.needs_g_field()) {
                     auto refs_g_pred_source
                         = std::make_shared<FieldRefs<Tvec>>("g_pred_source", "\\mathbf{g}^{n+1}");
                     attach_source_field(refs_g_pred_source, "g_pred");

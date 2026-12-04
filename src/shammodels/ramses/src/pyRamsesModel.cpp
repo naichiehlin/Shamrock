@@ -500,6 +500,30 @@ namespace shammodels::basegodunov {
     the end of the previous step (no additional Poisson solve). Default: False.
 )==")
             .def(
+                "set_self_gravity_cfl",
+                [](TConfig &self, bool enable) {
+                    self.gravity_config.cfl = enable;
+                },
+                py::arg("enable"),
+                R"==(
+    Limit the time step with the self-gravity acceleration, as RAMSES does (``cmpdt``).
+
+    Without it, the CFL time step of a cell is :math:`\Delta t = C\,\Delta x / c` with
+    :math:`c = 3 (c_s + |\mathbf{v}|)` and :math:`C` set by ``set_Csafe``. With ``enable=True``,
+    the distance travelled with the signal speed and the acceleration
+    :math:`a = |g_x| + |g_y| + |g_z|` must stay below :math:`C\,\Delta x`:
+    :math:`a\,\Delta t^2 / 2 + c\,\Delta t = C\,\Delta x`, so that
+
+    .. math::
+
+        \Delta t = \frac{2 C \Delta x}{c + \sqrt{c^2 + 2 C a \Delta x}},
+
+    which is the hydro time step when :math:`a \to 0` and :math:`\sqrt{2 C \Delta x / a}` when
+    gravity dominates. :math:`\mathbf{g} = -\nabla\phi` is the acceleration of the end of the step
+    (no additional Poisson solve). Self-gravity only (not the external forces); ignored without
+    self-gravity. Default: False.
+)==")
+            .def(
                 "set_self_gravity_happy_breakdown_tol",
                 [](TConfig &self, Tscal tol) {
                     self.gravity_config.tol_hp_bk = tol;

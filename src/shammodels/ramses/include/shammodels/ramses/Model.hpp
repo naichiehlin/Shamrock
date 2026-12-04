@@ -177,15 +177,17 @@ namespace shammodels::basegodunov {
 
             // Dumps of the gravity in the predictor written before the "g_pred" field (g^n then
             // computed on the ghost cells from phi) do not have it: load them without the gravity
-            // in the predictor, whose nodes need the field
-            if (solver.solver_config.gravity_config.predictor
+            // in the predictor and the gravity CFL, which need the field
+            if (solver.solver_config.gravity_config.needs_g_field()
                 && !sched.pdl_old().has_field_name("g_pred")) {
                 if (shamcomm::world_rank() == 0) {
                     logger::warn_ln(
                         "Godunov",
-                        "dump without the g_pred field: the gravity in the predictor is disabled");
+                        "dump without the g_pred field: the gravity in the predictor and the "
+                        "gravity CFL are disabled");
                 }
                 solver.solver_config.gravity_config.predictor = false;
+                solver.solver_config.gravity_config.cfl       = false;
             }
 
             // Migrate old dumps that stored time/dt in solver_config.time_state (before PR #1932).

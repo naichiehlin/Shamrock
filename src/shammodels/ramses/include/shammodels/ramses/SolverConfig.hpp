@@ -99,8 +99,17 @@ namespace shammodels::basegodunov {
         /// velocity). Without it, the mass fluxes miss the acceleration of the first half step and
         /// the collapse lags by an error of first order in the time step.
         bool predictor = false;
+        /// Limit the time step with the self-gravity acceleration, as RAMSES (cmpdt): in each cell
+        /// the distance travelled in dt with the signal speed c and the acceleration |g| must stay
+        /// below the CFL fraction of the cell, 1/2 |g| dt^2 + c dt = Csafe dx. Without it, dt only
+        /// sees the sound speed and the velocity, too large where gravity dominates (cold gas at
+        /// the start of a collapse). Self-gravity only, not the external forces.
+        bool cfl = false;
         inline Tscal get_tolerance() { return tol; }
         inline bool is_gravity_on() { return gravity_mode != NoGravity; }
+        /// True if g^{n+1} is stored in the "g_pred" field of the patch data (the gravity in the
+        /// predictor and the gravity CFL read it)
+        inline bool needs_g_field() { return predictor || cfl; }
     };
 
     template<class Tvec, class TgridVec>

@@ -41,6 +41,11 @@ void shammodels::basegodunov::modules::ComputeCFL<Tvec, TgridVec>::compute_cfl_g
     const u32 irhoetot  = pdl.get_field_idx<Tscal>("rhoetot");
     const u32 irhovel   = pdl.get_field_idx<Tvec>("rhovel");
 
+    // gravity CFL: g^{n+1} of the step is in the "g_pred" field (see
+    // GravityConfig::needs_g_field)
+    const bool grav_cfl = solver_config.is_gravity_on() && solver_config.gravity_config.cfl;
+    const u32 ig_pred   = grav_cfl ? pdl.get_field_idx<Tvec>("g_pred") : 0;
+
     scheduler().for_each_patchdata_nonempty([&](Patch cur_p, PatchDataLayer &pdat) {
         sham::DeviceQueue &q = shamsys::instance::get_compute_scheduler().get_queue();
 
@@ -70,45 +75,89 @@ void shammodels::basegodunov::modules::ComputeCFL<Tvec, TgridVec>::compute_cfl_g
 
         auto fspec = fluid;
 
-        sham::kernel_call(
-            q,
-            sham::MultiRef{buf_block_min, buf_block_max, buf_rho, buf_rhov, buf_rhoe},
-            sham::MultiRef{cfl_dt_buf},
-            cell_count,
-            [C_safe, one_over_Nside, dxfact, fspec](
-                u32 gid,
-                const TgridVec *__restrict acc_block_min,
-                const TgridVec *__restrict acc_block_max,
-                const Tscal *__restrict rho,
-                const Tvec *__restrict rhov,
-                const Tscal *__restrict rhoe,
-                Tscal *__restrict cfl_dt) {
-                const u32 cell_global_id = (u32) gid;
+        // size dx and signal speed cs + |v| of the cell gid
+        auto cell_dx_speed = [one_over_Nside, dxfact, fspec](
+                                 u32 gid,
+                                 const TgridVec *__restrict acc_block_min,
+                                 const TgridVec *__restrict acc_block_max,
+                                 const Tscal *__restrict rho,
+                                 const Tvec *__restrict rhov,
+                                 const Tscal *__restrict rhoe,
+                                 Tscal &dx,
+                                 Tscal &speed) {
+            const u32 block_id = gid / AMRBlock::block_size;
 
-                const u32 block_id    = cell_global_id / AMRBlock::block_size;
-                const u32 cell_loc_id = cell_global_id % AMRBlock::block_size;
+            TgridVec lower = acc_block_min[block_id];
+            TgridVec upper = acc_block_max[block_id];
+            // size from the int coords difference, so that it does not depend on the block
+            // position
+            Tvec block_cell_size
+                = (upper - lower).template convert<Tscal>() * (dxfact * one_over_Nside);
+            dx = block_cell_size.x();
 
-                TgridVec lower = acc_block_min[block_id];
-                TgridVec upper = acc_block_max[block_id];
-                // size from the int coords difference, so that it does not depend on the block
-                // position
-                Tvec block_cell_size
-                    = (upper - lower).template convert<Tscal>() * (dxfact * one_over_Nside);
-                Tscal dx = block_cell_size.x();
+            // rhoe is ignored by the barotropic cons_to_prim
+            auto conststate = shammath::ConsState<Tvec>{rho[gid], rhoe[gid], rhov[gid]};
 
-                // rhoe is ignored by the barotropic cons_to_prim
-                auto conststate = shammath::ConsState<Tvec>{rho[gid], rhoe[gid], rhov[gid]};
+            auto prim_state = fspec.cons_to_prim(conststate);
 
-                auto prim_state = fspec.cons_to_prim(conststate);
+            Tscal cs    = fspec.sound_speed(prim_state);
+            Tscal vnorm = sycl::length(prim_state.vel);
+            speed       = cs + vnorm;
+        };
 
-                constexpr Tscal div = 1. / 3.;
+        if (grav_cfl) {
+            sham::DeviceBuffer<Tvec> &buf_g = pdat.get_field_buf_ref<Tvec>(ig_pred);
 
-                Tscal cs    = fspec.sound_speed(prim_state);
-                Tscal vnorm = sycl::length(prim_state.vel);
-                Tscal dt    = C_safe * dx * div / (cs + vnorm);
+            sham::kernel_call(
+                q,
+                sham::MultiRef{buf_block_min, buf_block_max, buf_rho, buf_rhov, buf_rhoe, buf_g},
+                sham::MultiRef{cfl_dt_buf},
+                cell_count,
+                [C_safe, cell_dx_speed](
+                    u32 gid,
+                    const TgridVec *__restrict acc_block_min,
+                    const TgridVec *__restrict acc_block_max,
+                    const Tscal *__restrict rho,
+                    const Tvec *__restrict rhov,
+                    const Tscal *__restrict rhoe,
+                    const Tvec *__restrict g,
+                    Tscal *__restrict cfl_dt) {
+                    Tscal dx, speed;
+                    cell_dx_speed(gid, acc_block_min, acc_block_max, rho, rhov, rhoe, dx, speed);
 
-                cfl_dt[gid] = dt;
-            });
+                    // signal speed of the hydro CFL below (dt = Csafe dx / c without gravity),
+                    // and the acceleration as RAMSES cmpdt (sum of the components)
+                    Tscal c  = 3 * speed;
+                    Tvec g_i = g[gid];
+                    Tscal a  = sycl::fabs(g_i.x()) + sycl::fabs(g_i.y()) + sycl::fabs(g_i.z());
+
+                    // positive root of 1/2 a dt^2 + c dt = Csafe dx, written without the
+                    // cancellation of (sqrt(c^2 + 2 a Csafe dx) - c) / a: no clamp of a needed,
+                    // and equal to Csafe dx / c for a = 0
+                    cfl_dt[gid] = 2 * C_safe * dx / (c + sycl::sqrt(c * c + 2 * C_safe * a * dx));
+                });
+        } else {
+            sham::kernel_call(
+                q,
+                sham::MultiRef{buf_block_min, buf_block_max, buf_rho, buf_rhov, buf_rhoe},
+                sham::MultiRef{cfl_dt_buf},
+                cell_count,
+                [C_safe, cell_dx_speed](
+                    u32 gid,
+                    const TgridVec *__restrict acc_block_min,
+                    const TgridVec *__restrict acc_block_max,
+                    const Tscal *__restrict rho,
+                    const Tvec *__restrict rhov,
+                    const Tscal *__restrict rhoe,
+                    Tscal *__restrict cfl_dt) {
+                    Tscal dx, speed;
+                    cell_dx_speed(gid, acc_block_min, acc_block_max, rho, rhov, rhoe, dx, speed);
+
+                    constexpr Tscal div = 1. / 3.;
+
+                    cfl_dt[gid] = C_safe * dx * div / speed;
+                });
+        }
     });
 }
 
