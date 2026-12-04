@@ -511,18 +511,31 @@ void shammodels::basegodunov::modules::AMRGridRefinementHandler<Tvec, TgridVec>:
         f64 *rho;
         f64_3 *rho_vel;
         f64 *rhoE;
+        // g^{n+1} of the gravity in the predictor and the gravity CFL
+        // (GravityConfig::needs_g_field), nullptr without the field
+        f64_3 *g_pred = nullptr;
 
         RefineCellAccessor(sham::EventList &depends_list, shamrock::patch::PatchDataLayer &pdat) {
 
             rho     = pdat.get_field<f64>(2).get_buf().get_write_access(depends_list);
             rho_vel = pdat.get_field<f64_3>(3).get_buf().get_write_access(depends_list);
             rhoE    = pdat.get_field<f64>(4).get_buf().get_write_access(depends_list);
+            if (pdat.pdl().has_field_name("g_pred")) {
+                g_pred = pdat.get_field<f64_3>(pdat.pdl().get_field_idx<f64_3>("g_pred"))
+                             .get_buf()
+                             .get_write_access(depends_list);
+            }
         }
 
         void finalize(sham::EventList &resulting_events, shamrock::patch::PatchDataLayer &pdat) {
             pdat.get_field<f64>(2).get_buf().complete_event_state(resulting_events);
             pdat.get_field<f64_3>(3).get_buf().complete_event_state(resulting_events);
             pdat.get_field<f64>(4).get_buf().complete_event_state(resulting_events);
+            if (pdat.pdl().has_field_name("g_pred")) {
+                pdat.get_field<f64_3>(pdat.pdl().get_field_idx<f64_3>("g_pred"))
+                    .get_buf()
+                    .complete_event_state(resulting_events);
+            }
         }
 
         void apply_refine(
@@ -568,6 +581,7 @@ void shammodels::basegodunov::modules::AMRGridRefinementHandler<Tvec, TgridVec>:
             std::array<f64, AMRBlock::block_size> old_rho_block;
             std::array<f64_3, AMRBlock::block_size> old_rho_vel_block;
             std::array<f64, AMRBlock::block_size> old_rhoE_block;
+            std::array<f64_3, AMRBlock::block_size> old_g_pred_block{};
 
             // save old block
             for (u32 loc_id = 0; loc_id < AMRBlock::block_size; loc_id++) {
@@ -577,6 +591,9 @@ void shammodels::basegodunov::modules::AMRGridRefinementHandler<Tvec, TgridVec>:
                 old_rho_block[loc_id]     = acc.rho[old_cell_idx];
                 old_rho_vel_block[loc_id] = acc.rho_vel[old_cell_idx];
                 old_rhoE_block[loc_id]    = acc.rhoE[old_cell_idx];
+                if (acc.g_pred != nullptr) {
+                    old_g_pred_block[loc_id] = acc.g_pred[old_cell_idx];
+                }
             }
 
             for (u32 loc_id = 0; loc_id < AMRBlock::block_size; loc_id++) {
@@ -611,6 +628,10 @@ void shammodels::basegodunov::modules::AMRGridRefinementHandler<Tvec, TgridVec>:
                     acc.rho[new_cell_idx]     = rho_block;
                     acc.rho_vel[new_cell_idx] = rho_vel_block;
                     acc.rhoE[new_cell_idx]    = rhoE_block;
+                    // the children get the g of their parent cell, as in the new AMR
+                    if (acc.g_pred != nullptr) {
+                        acc.g_pred[new_cell_idx] = old_g_pred_block[loc_id];
+                    }
                 }
             }
         }
@@ -626,6 +647,8 @@ void shammodels::basegodunov::modules::AMRGridRefinementHandler<Tvec, TgridVec>:
             std::array<f64, AMRBlock::block_size> rho_block;
             std::array<f64_3, AMRBlock::block_size> rho_vel_block;
             std::array<f64, AMRBlock::block_size> rhoE_block;
+            // g^{n+1} merged as the conserved variables, so that it stays collocated with them
+            std::array<f64_3, AMRBlock::block_size> g_pred_block{};
 
             for (u32 cell_id = 0; cell_id < AMRBlock::block_size; cell_id++) {
                 rho_block[cell_id]     = {};
@@ -640,6 +663,10 @@ void shammodels::basegodunov::modules::AMRGridRefinementHandler<Tvec, TgridVec>:
                         += acc.rho_vel[old_blocks[pid] * AMRBlock::block_size + cell_id];
                     rhoE_block[cell_id]
                         += acc.rhoE[old_blocks[pid] * AMRBlock::block_size + cell_id];
+                    if (acc.g_pred != nullptr) {
+                        g_pred_block[cell_id]
+                            += acc.g_pred[old_blocks[pid] * AMRBlock::block_size + cell_id];
+                    }
                 }
             }
 
@@ -647,6 +674,7 @@ void shammodels::basegodunov::modules::AMRGridRefinementHandler<Tvec, TgridVec>:
                 rho_block[cell_id] /= 8;
                 rho_vel_block[cell_id] /= 8;
                 rhoE_block[cell_id] /= 8;
+                g_pred_block[cell_id] /= 8;
             }
 
             for (u32 cell_id = 0; cell_id < AMRBlock::block_size; cell_id++) {
@@ -654,6 +682,9 @@ void shammodels::basegodunov::modules::AMRGridRefinementHandler<Tvec, TgridVec>:
                 acc.rho[newcell_idx]     = rho_block[cell_id];
                 acc.rho_vel[newcell_idx] = rho_vel_block[cell_id];
                 acc.rhoE[newcell_idx]    = rhoE_block[cell_id];
+                if (acc.g_pred != nullptr) {
+                    acc.g_pred[newcell_idx] = g_pred_block[cell_id];
+                }
             }
         }
     };
