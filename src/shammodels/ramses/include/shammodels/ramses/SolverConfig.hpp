@@ -422,6 +422,16 @@ struct shammodels::basegodunov::SolverConfig {
                     "== "
                     "NoGravity mode)",
                     mode));
+        } else if (gravity_config.needs_g_field()) {
+            // the gravity in the predictor and the gravity CFL are only built with self-gravity
+            ON_RANK_0(
+                logger::warn_ln(
+                    "Ramses::SolverConfig",
+                    sham::format(
+                        "self-gravity is off: ignoring the gravity in the predictor (enabled: {}) "
+                        "and the gravity CFL (enabled: {})",
+                        gravity_config.predictor,
+                        gravity_config.cfl)));
         }
 
         using EOSAdiabatic = typename EOSConfig<Tvec>::Adiabatic;
